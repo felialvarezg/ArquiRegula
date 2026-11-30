@@ -30,11 +30,12 @@ import { BUILTIN_TOOLS, getTool, executeTool } from "@/lib/agent/tool";
 import { MemoryManager } from "@/lib/agent/memory";
 import { retrieve, invalidateIndex } from "@/lib/rag/retriever";
 import { getLLM, getActiveProvider } from "@/lib/llm";
+import { currentRun } from "@/lib/observability/telemetry";
 import { buildRagContextBlock, buildWebContextBlock } from "@/lib/rag/prompts";
 import { SHORT_TERM_MAX_MESSAGES } from "@/lib/agent/types";
 import { classifyIntent as classifyIntentFn, type Intent } from "@/lib/agent/planner";
 import type { PlanStep } from "@/lib/agent/types";
-import { FLOW_REGISTRY, FlowDecision, type FlowId, type FlowContext, planFlow } from "@/lib/agent/flow";
+import { FLOW_REGISTRY, planFlow, type FlowDecision, type FlowId, type FlowContext } from "@/lib/agent/flow";
 
 // ---------------------------------------------------------------------------
 // Estados transientes por turno (mantiene el estado entre mensajes)
@@ -240,7 +241,7 @@ export async function runAgentTurn(
     for (const step of plan.steps) {
       // Actualiza estado del plan en el contexto
       if (state.context.lastPlan) {
-        state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+        state.context.lastPlan.status = plan.status;
       }
 
       if (step.tool === "synthesize" || step.tool === "compaction") {
@@ -267,7 +268,7 @@ export async function runAgentTurn(
             const replacement = { ...failed, tool: fallback, status: "pending" as const, error: undefined } as PlanStep;
             plan.steps.splice(idx, 0, replacement);
             if (state.context.lastPlan) {
-              state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+              state.context.lastPlan.status = plan.status;
             }
             continue;
           }
@@ -283,7 +284,7 @@ export async function runAgentTurn(
     }
 
     if (state.context.lastPlan) {
-      state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+      state.context.lastPlan.status = plan.status;
     }
 
     // 4. Guardar hechos en memoria (continuidad)
@@ -343,13 +344,18 @@ export async function runAgentTurn(
   plan.status = "in_progress";
   state.context.lastPlan = plan;
 
+  if (process.env.DEBUG_MEM === "1") {
+    const usage = process.memoryUsage();
+    console.log(`[mem] after plan heap=${Math.round(usage.heapUsed / 1e6)}MB`);
+  }
+
   const planSteps: Array<{ id: string; result?: string; error?: string }> = [];
   const toolResults: ToolResult[] = [];
 
   for (const step of plan.steps) {
     // Actualiza estado del plan en el contexto
     if (state.context.lastPlan) {
-      state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+      state.context.lastPlan.status = plan.status;
     }
 
     if (step.tool === "synthesize" || step.tool === "compaction") {
@@ -376,7 +382,7 @@ export async function runAgentTurn(
           const replacement = { ...failed, tool: fallback, status: "pending" as const, error: undefined } as PlanStep;
           plan.steps.splice(idx, 0, replacement);
           if (state.context.lastPlan) {
-            state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+            state.context.lastPlan.status = plan.status;
           }
           continue;
         }
@@ -392,7 +398,7 @@ export async function runAgentTurn(
   }
 
   if (state.context.lastPlan) {
-    state.context.lastPlan.steps = plan.steps.map((s) => ({ ...s }));
+    state.context.lastPlan.status = plan.status;
   }
 
   // 4. Guardar hechos en memoria (continuidad)
@@ -409,7 +415,16 @@ export async function runAgentTurn(
   }
 
   // 5. Síntesis final: responder al usuario
+  if (process.env.DEBUG_MEM === "1") {
+    const usage = process.memoryUsage();
+    console.log(`[mem] after tool loop heap=${Math.round(usage.heapUsed / 1e6)}MB`);
+  }
   const finalResponse = await synthesizeAgentResponse(plan, planSteps, query, state.context.recentMessages.slice(0, -1));
+
+  if (process.env.DEBUG_MEM === "1") {
+    const usage = process.memoryUsage();
+    console.log(`[mem] after synthesis heap=${Math.round(usage.heapUsed / 1e6)}MB`);
+  }
 
   // 6. Compactar contexto si corresponde (continuidad)
   if (state.context.currentTurn >= state.context.maxTurnsBeforeCompaction) {
@@ -495,10 +510,12 @@ function collectWebSources(results: ToolResult[]): AgentTurnResult["webSources"]
 // ---------------------------------------------------------------------------
 
 function synthesizeResponse(plan: Plan, planSteps: Array<{ id: string; result?: string; error?: string }>): string {
+  const MAX_TOOL_RESULT_CHARS = 4000;
+  const MAX_RESPONSE_CHARS = 24000;
   const successSteps = plan.steps.filter((s) => s.status === "success").map((s) => `  • ${s.description}`);
   const toolResults = planSteps
     .filter((s) => s.result && !s.result.includes("Error"))
-    .map((s) => s.result);
+    .map((s) => s.result!.slice(0, MAX_TOOL_RESULT_CHARS));
 
   const lines: string[] = [];
   if (successSteps.length === 0 && toolResults.length === 0) {
@@ -514,7 +531,7 @@ function synthesizeResponse(plan: Plan, planSteps: Array<{ id: string; result?: 
     lines.push(...successSteps);
   }
 
-  return lines.join("\n");
+  return lines.join("\n").slice(0, MAX_RESPONSE_CHARS);
 }
 
 /** Convierte resultados de herramientas en una respuesta útil y fundamentada. */
@@ -548,6 +565,7 @@ export async function synthesizeAgentResponse(
     ]);
     return completion.content.trim() || fallback;
   } catch (error) {
+    currentRun()?.setMeta("synthesisFallback", true);
     console.warn("[agent synthesis] Se usó la respuesta de respaldo:", error instanceof Error ? error.message : error);
     return fallback;
   }

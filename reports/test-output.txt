@@ -1,0 +1,24 @@
+﻿
+> nextjs_tailwind_shadcn_ts@0.2.1 test
+> jest --runInBand
+
+node.exe : PASS tests/rate-limit.test.ts
+En línea: 1 Carácter: 1
++ & "C:\Program Files\nodejs/node.exe" "C:\Program Files\nodejs/node_mo ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (PASS tests/rate-limit.test.ts:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+PASS tests/metrics.test.ts
+PASS tests/logstore.test.ts
+PASS tests/rag-memory.test.ts
+PASS tests/errors.test.ts
+PASS tests/guardrails-input.test.ts
+PASS tests/mask.test.ts
+PASS tests/guardrails-output.test.ts
+
+Test Suites: 8 passed, 8 total
+Tests:       125 passed, 125 total
+Snapshots:   0 total
+Time:        1.981 s, estimated 2 s
+Ran all test suites.

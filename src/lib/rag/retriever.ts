@@ -14,6 +14,7 @@
  */
 
 import { db } from "@/lib/db";
+import { trace } from "@/lib/observability/telemetry";
 
 // Stopwords en español para filtrar términos no informativos.
 const STOPWORDS = new Set([
@@ -149,78 +150,91 @@ export async function retrieve(
   query: string,
   topK = 5,
 ): Promise<RetrievedChunk[]> {
-  const { index, idf } = await loadIndex();
+  return trace("retrieval", "retrieval", { queryLength: query.length, topK }, async (span) => {
+    const { index, idf } = await loadIndex();
 
-  if (index.length === 0) return [];
-
-  const queryTokens = tokenize(query);
-  if (queryTokens.length === 0) {
-    // Si no hay tokens útiles, devolver los primeros como fallback
-    return index.slice(0, topK).map((i) => ({
-      id: i.doc.id,
-      title: i.doc.title,
-      source: i.doc.source,
-      article: i.doc.article,
-      category: i.doc.category,
-      content: i.doc.content,
-      url: i.doc.url,
-      score: 0,
-    }));
-  }
-
-  const queryTf = termFreq(queryTokens);
-  let queryNorm = 0;
-  for (const [, freq] of queryTf) queryNorm += freq * freq;
-  queryNorm = Math.sqrt(queryNorm);
-
-  const scored: RetrievedChunk[] = index.map((indexed) => {
-    // Similitud coseno ponderada por IDF
-    let dot = 0;
-    for (const [term, qFreq] of queryTf) {
-      const dFreq = indexed.tf.get(term);
-      if (!dFreq) continue;
-      const idfVal = idf.get(term) ?? 0;
-      dot += qFreq * dFreq * idfVal * idfVal;
-    }
-    const denom = queryNorm * indexed.norm || 1;
-    let score = dot / denom;
-
-    // Boost por coincidencia en campos estructurales
-    const qLower = normalize(query);
-    const titleNorm = normalize(indexed.doc.title);
-    const articleNorm = normalize(indexed.doc.article);
-    const categoryNorm = normalize(indexed.doc.category);
-    const keywordsNorm = normalize(indexed.doc.keywords);
-
-    for (const token of queryTokens) {
-      if (titleNorm.includes(token)) score += 0.15;
-      if (articleNorm.includes(token)) score += 0.2;
-      if (categoryNorm.includes(token)) score += 0.1;
-      if (keywordsNorm.includes(token)) score += 0.12;
+    if (index.length === 0) {
+      span.set({ results: 0, emptyIndex: true });
+      return [];
     }
 
-    // Bonus por frase exacta en título o keywords
-    if (qLower.length > 5) {
-      if (titleNorm.includes(qLower)) score += 0.5;
-      if (keywordsNorm.includes(qLower)) score += 0.3;
+    const queryTokens = tokenize(query);
+    if (queryTokens.length === 0) {
+      // Si no hay tokens útiles, devolver los primeros como fallback
+      const first = index.slice(0, topK).map((i) => ({
+        id: i.doc.id,
+        title: i.doc.title,
+        source: i.doc.source,
+        article: i.doc.article,
+        category: i.doc.category,
+        content: i.doc.content,
+        url: i.doc.url,
+        score: 0,
+      }));
+      span.set({ results: first.length, emptyQuery: true });
+      return first;
     }
 
-    return {
-      id: indexed.doc.id,
-      title: indexed.doc.title,
-      source: indexed.doc.source,
-      article: indexed.doc.article,
-      category: indexed.doc.category,
-      content: indexed.doc.content,
-      url: indexed.doc.url,
-      score: Math.round(score * 1000) / 1000,
-    };
+    const queryTf = termFreq(queryTokens);
+    let queryNorm = 0;
+    for (const [, freq] of queryTf) queryNorm += freq * freq;
+    queryNorm = Math.sqrt(queryNorm);
+
+    const scored: RetrievedChunk[] = index.map((indexed) => {
+      // Similitud coseno ponderada por IDF
+      let dot = 0;
+      for (const [term, qFreq] of queryTf) {
+        const dFreq = indexed.tf.get(term);
+        if (!dFreq) continue;
+        const idfVal = idf.get(term) ?? 0;
+        dot += qFreq * dFreq * idfVal * idfVal;
+      }
+      const denom = queryNorm * indexed.norm || 1;
+      let score = dot / denom;
+
+      // Boost por coincidencia en campos estructurales
+      const qLower = normalize(query);
+      const titleNorm = normalize(indexed.doc.title);
+      const articleNorm = normalize(indexed.doc.article);
+      const categoryNorm = normalize(indexed.doc.category);
+      const keywordsNorm = normalize(indexed.doc.keywords);
+
+      for (const token of queryTokens) {
+        if (titleNorm.includes(token)) score += 0.15;
+        if (articleNorm.includes(token)) score += 0.2;
+        if (categoryNorm.includes(token)) score += 0.1;
+        if (keywordsNorm.includes(token)) score += 0.12;
+      }
+
+      // Bonus por frase exacta en título o keywords
+      if (qLower.length > 5) {
+        if (titleNorm.includes(qLower)) score += 0.5;
+        if (keywordsNorm.includes(qLower)) score += 0.3;
+      }
+
+      return {
+        id: indexed.doc.id,
+        title: indexed.doc.title,
+        source: indexed.doc.source,
+        article: indexed.doc.article,
+        category: indexed.doc.category,
+        content: indexed.doc.content,
+        url: indexed.doc.url,
+        score: Math.round(score * 1000) / 1000,
+      };
+    });
+
+    const results = scored
+      .filter((s) => s.score > 0.01)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, topK);
+    span.set({
+      results: results.length,
+      topScore: results[0]?.score ?? 0,
+      sources: [...new Set(results.map((item) => item.source))],
+    });
+    return results;
   });
-
-  return scored
-    .filter((s) => s.score > 0.01)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, topK);
 }
 
 /** Invalida el caché del índice (útil tras añadir documentos). */

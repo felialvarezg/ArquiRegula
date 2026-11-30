@@ -1,6 +1,8 @@
 "use client";
 
-import { Heart, BookOpen } from "lucide-react";
+import Link from "next/link";
+import { BookOpen, Info } from "lucide-react";
+import { DISCLOSURE_NOTICE } from "@/lib/guardrails/confidence";
 
 export function Footer() {
   return (
@@ -9,13 +11,15 @@ export function Footer() {
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <BookOpen className="h-3.5 w-3.5 text-primary" />
           <span>
-            Base de conocimiento: 23 fragmentos de LGUC, OGUC y Ley 19.537 ·
-          
+            Base de conocimiento: 23 fragmentos de LGUC, OGUC y Ley 19.537 ·{" "}
+            <Link href="/dashboard" className="underline underline-offset-2 hover:text-foreground">
+              Observabilidad y evaluación
+            </Link>
           </span>
         </div>
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        
-          <Heart className="h-3 w-3 fill-primary text-primary" />
+        <div className="flex max-w-xl items-start gap-1.5 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+          <span>{DISCLOSURE_NOTICE}</span>
         </div>
       </div>
     </footer>

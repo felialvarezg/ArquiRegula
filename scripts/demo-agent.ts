@@ -15,6 +15,7 @@
  * Requisitos previos:
  *   - Base de datos sembrada:  bun run db:push && bun prisma/seed.ts
  */
+import "./load-env";
 import { runAgentTurn, generateRegularizationDocument } from "../src/lib/agent/architecture-agent";
 import { getActiveProvider } from "../src/lib/llm";
 import { DOCUMENT_TYPES } from "../src/lib/rag/prompts";

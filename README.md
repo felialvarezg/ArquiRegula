@@ -11,8 +11,11 @@ Agente basado en LLM y pipeline RAG que genera documentación de regularización
 - [Estructura del repositorio](#estructura-del-repositorio)
 - [Instalación y ejecución](#instalación-y-ejecución)
 - [Script de demostración](#script-de-demostración)
+- [Observabilidad, evaluación y dashboard](#observabilidad-evaluación-y-dashboard)
 - [API REST](#api-rest)
+- [Calidad y pruebas](#calidad-y-pruebas)
 - [Mapeo a indicadores de logro](#mapeo-a-indicadores-de-logro)
+- [Mapeo a requisitos funcionales](#mapeo-a-requisitos-funcionales)
 - [Referencias normativas](#referencias-normativas)
 
 ## Descripción del caso
@@ -103,44 +106,67 @@ con el mismo mecanismo de plan + memoria + adaptación que los turnos normales.
 
 ```text
 .
+├── datasets/
+│   └── regresion-v1.json        # Dataset versionado: 35 casos, 7 categorías (RF-04)
+├── docs/
+│   ├── architecture.md          # Arquitectura y orquestación del agente
+│   ├── evaluacion.md            # Dataset, métodos, fórmulas y resultados (RF-06 a RF-10)
+│   ├── mejoras.md               # Versiones medidas y correcciones justificadas (RF-22)
+│   └── privacidad-retencion.md  # Enmascarado, retención y límites (RF-17/19/20/21)
+├── logs/                        # Generado: runs-*.jsonl y spans-*.jsonl (no versionado)
+├── reports/                     # Generado: reportes de evaluación y bitácoras
 ├── prisma/
-│   ├── schema.prisma           # Modelos: KnowledgeDocument, ChatSession, ChatMessage, GeneratedDocument, WebSource, MemoryEntry
-│   └── seed.ts                 # Siembra del corpus normativo chileno
+│   ├── schema.prisma            # KnowledgeDocument, ChatSession, ChatMessage, GeneratedDocument, WebSource, MemoryEntry
+│   └── seed.ts                  # Siembra del corpus normativo chileno
 ├── scripts/
-│   └── demo-agent.ts           # Evidencia de pruebas (3 consultas + generación de documento)
+│   ├── demo-agent.ts            # Evidencia de pruebas (3 consultas + generación de documento)
+│   ├── evaluate.ts              # Runner de evaluación (RF-05, RF-22)
+│   ├── analyze.ts               # Análisis y bitácora de hallazgos (RF-11 a RF-13)
+│   ├── prune-logs.ts            # Retención de logs (RF-21)
+│   ├── load-env.ts              # Carga .env para scripts nativos
+│   └── ts-loader.mjs            # Resolución de @/ en scripts Node
 ├── src/
 │   ├── app/
+│   │   ├── dashboard/           # Dashboard de observabilidad (RF-14/15/16)
 │   │   ├── api/
-│   │   │   ├── chat/           # POST /api/chat  → orquestación del agente
-│   │   │   ├── sessions/       # CRUD de sesiones
-│   │   │   ├── knowledge/      # Corpus + prueba de recuperación
+│   │   │   ├── chat/            # POST /api/chat → turno instrumentado
+│   │   │   ├── observability/   # Métricas y detalle de traza
+│   │   │   ├── sessions/        # CRUD de sesiones
+│   │   │   ├── knowledge/       # Corpus + prueba de recuperación
 │   │   │   ├── generate-document/
-│   │   │   └── web-search/     # Búsqueda web extern
+│   │   │   └── web-search/      # Búsqueda web externa
+│   ├── instrumentation.ts       # Inicializa enmascarado y retención
 │   ├── lib/
+│   │   ├── analysis/            # Hallazgos y reporte Markdown (RF-11 a RF-13)
+│   │   ├── evaluation/          # Dataset, scoring y runner (RF-04 a RF-06)
+│   │   ├── metrics/             # Agregación de métricas y contrato del dashboard
+│   │   ├── observability/       # Telemetría, logstore, taxonomía, enmascarado
+│   │   ├── guardrails/          # Entrada, salida, confianza y límites
 │   │   ├── rag/
-│   │   │   ├── retriever.ts    # Pipeline RAG (TF-IDF + boost)
-│   │   │   └── prompts.ts      # Prompts optimizados y justificados
+│   │   │   ├── retriever.ts     # Pipeline RAG (TF-IDF + boost)
+│   │   │   └── prompts.ts       # Prompts optimizados y justificados
 │   │   ├── agent/
 │   │   │   ├── architecture-agent.ts
-│   │   │   ├── flow.ts         # Flujos de trabajo (arquitectura + regulación del campo)
-│   │   │   ├── memory.ts       # Memoria corto + largo plazo
-│   │   │   ├── orchestrator.ts # Orquestador de turnos + flujos
-│   │   │   ├── planner.ts      # Planificación y toma de decisiones
-│   │   │   ├── tool.ts         # Registry de herramientas
-│   │   │   └── types.ts        # Tipos del agente
-│   │   ├── zai.ts              # Cliente Z.ai
-│   │   └── db.ts               # Prisma client
-│   └── components/agent/       # Header / Footer (UI mínima)
-├── public/
-│   └── informe-arquiregula-chile.pdf
+│   │   │   ├── flow.ts          # Flujos de trabajo (arquitectura + regulación del campo)
+│   │   │   ├── memory.ts        # Memoria corto + largo plazo
+│   │   │   ├── orchestrator.ts  # Orquestador de turnos + flujos
+│   │   │   ├── planner.ts       # Planificación y toma de decisiones
+│   │   │   ├── tool.ts          # Registry de herramientas
+│   │   │   └── types.ts         # Tipos del agente
+│   │   └── db.ts                # Prisma client
+│   └── components/
+│       ├── agent/               # Header / Footer
+│       ├── dashboard/           # Componentes del dashboard
+│       └── ui/                  # shadcn/ui
+├── tests/                       # Jest: métricas, evaluación, guardrails, logs, enmascarado
 ├── download/
-│   └── memoria_explicativa_demo.md   # Salida del script de demostración
+│   └── memoria_explicativa_demo.md
 └── README.md
 ```
 
 ## Instalación y ejecución
 
-**Requisitos:** Node.js 18+ (recomendado v20 o superior) y npm (incluido con Node.js). Conexión a internet para el SDK Z.ai y la búsqueda web.
+**Requisitos:** Node.js **22.18+** (recomendado v24; los scripts de evaluación usan ejecución nativa de TypeScript) y npm. Conexión a internet solo si se usa un proveedor LLM real; las pruebas y la evaluación por defecto funcionan con `LLM_PROVIDER=mock` sin red.
 
 
 
@@ -163,7 +189,7 @@ El agente necesita un proveedor de LLM para funcionar.
 
 ### Paso 1 — Instalar dependencias
 
-
+```bash
 # 1. Instalar dependencias
 npm install
 
@@ -178,9 +204,24 @@ npm run seed
 
 # 5. Levantar el servidor de desarrollo
 npm run dev
+```
 
+El servidor quedará disponible en `http://localhost:3000` (dashboard en
+`http://localhost:3000/dashboard`).
 
-El servidor quedará disponible en `http://localhost:3000`.
+### Paso 1.1 — Variables de entorno
+
+Copia `.env.example` a `.env` y ajusta lo necesario. Para ejecutar sin red ni
+credenciales, el valor por defecto `LLM_PROVIDER=mock` es suficiente.
+
+```bash
+cp .env.example .env          # Linux/macOS
+Copy-Item .env.example .env   # Windows PowerShell
+```
+
+Todas las variables están documentadas en `.env.example`. Las credenciales
+reales nunca se versionan (`.env` está en `.gitignore`). Ver
+`docs/privacidad-retencion.md` para retención, enmascarado y límites.
 
 
 **Casos de prueba:**
@@ -191,12 +232,80 @@ El servidor quedará disponible en `http://localhost:3000`.
 
 El documento generado se guarda en `download/memoria_explicativa_demo.md`.
 
+## Observabilidad, evaluación y dashboard
+
+El proyecto implementa el módulo de observabilidad, el dataset de evaluación y
+el dashboard de los requisitos **RF-01 a RF-22**. La instrumentación envuelve
+cada solicitud de `/api/chat` y `/api/generate-document`:
+
+- **RF-01** — `RunRecord` JSONL por ejecución (`run_id`, versión, parámetros, tokens, costo, CPU/RAM, estado, confianza, evaluación).
+- **RF-02** — `SpanRecord` por paso (validación, planificación, recuperación, herramienta, LLM, postprocesamiento) con duración y estado.
+- **RF-03** — taxonomía de errores; ningún error queda sin tipo y el registro se escribe siempre.
+- **RF-04** — `datasets/regresion-v1.json`: 35 casos, 7 categorías × 5.
+- **RF-05** — runner con `k=5` repeticiones y semilla fija.
+- **RF-06 a RF-10** — precisión, consistencia, errores, latencia (p50/p95/p99) y recursos, globales y por escenario.
+- **RF-11 a RF-13** — cuellos de botella, patrones/anomalías y bitácora de hallazgos con evidencia.
+- **RF-14 a RF-16** — dashboard con KPIs, filtros, detalle de traza y comparación de versiones.
+- **RF-17 a RF-21** — enmascarado, guardrails, secretos/límites, revisión humana y retención.
+- **RF-22** — versiones `v1.0.0-baseline` y `v1.1.0` medidas y comparadas.
+
+### Comandos principales
+
+```bash
+# Pruebas automatizadas (métricas, evaluación, guardrails, parser, enmascarado)
+npm test
+
+# Evaluación completa: 35 casos × 5 repeticiones (offline, determinista)
+npm run eval -- --version v1.1.0 --reps 5 --provider mock
+
+# Línea base y versión corregida (comparación RF-16 / RF-22)
+npm run eval:baseline
+npm run eval:fixed
+
+# Análisis de logs y bitácora de hallazgos
+npm run analyze -- --version v1.1.0
+
+# Retención de logs (RF-21)
+npm run logs:prune
+```
+
+Los reportes se escriben en `reports/`:
+
+| Reporte | Contenido |
+|---|---|
+| `evaluation-<versión>-*.md/.json` | Resumen de la corrida, KPIs, casos y hallazgos |
+| `analysis-<versión>-*.md/.json` | Bitácora recalculada desde los logs, con evidencia |
+| `logs/runs-*.jsonl` | Registro estructurado por ejecución (enmascarado) |
+| `logs/spans-*.jsonl` | Trazas por paso (enmascaradas) |
+
+### Dashboard
+
+Abre `http://localhost:3000/dashboard` (o el puerto que uses) y:
+
+1. Filtra por fecha, escenario, versión y estado de revisión humana; todos los KPIs y gráficos se actualizan.
+2. Haz clic en una ejecución para ver su traza: pasos, duraciones, errores, tokens, evaluación, entrada/salida enmascaradas.
+3. Usa **Comparación de versiones** para ver lado a lado dos versiones y la diferencia de cada métrica.
+4. Usa **Hallazgos** para ver la bitácora con `run_id`, métrica y gráfico de evidencia.
+
+Si el dashboard está vacío, ejecuta primero `npm run eval -- --provider mock` y
+pulsa **Actualizar**.
+
+### Documentación de la medición
+
+- `docs/evaluacion.md` — dataset, métodos de puntuación, fórmulas y resultados.
+- `docs/mejoras.md` — versiones medidas, hallazgo que justifica la corrección y re-medición (RF-22).
+- `docs/privacidad-retencion.md` — qué se guarda, enmascarado, retención y límites (RF-17/19/20/21).
+- `docs/architecture.md` — arquitectura del agente.
+- `docs/guion-presentacion.md` — guion de 15 minutos para presentar el código y la demo.
+
 ## API REST
 
 | Método | Ruta | Parámetros | Descripción |
 |--------|------|-----------|-------------|
-| POST | `/api/chat` | `message` (string, requerido) · `sessionId` (string, opcional) · `history` (Array, opcional) | Consulta al agente (orquesta herramientas, memoria, plan). Devuelve `sessionId`, `response`, `sources`, `webSources`, `toolsUsed`. |
-| POST | `/api/generate-document` | `type` (string, requerido) · `caseData` (object, requerido) | Genera un documento formal (memoria explicativa, checklist DOM, formulario único, dictamen previo). |
+| POST | `/api/chat` | `message` (string, requerido) · `sessionId` (string, opcional) · `history` (Array, opcional) | Consulta al agente (orquesta herramientas, memoria, plan). Devuelve `sessionId`, `response`, `sources`, `webSources`, `toolsUsed`, `runId`, `status`, `flaggedForReview`, `confidence` y `disclosure`. |
+| POST | `/api/generate-document` | `type` (string, requerido) · `caseData` (object, requerido) | Genera un documento formal (memoria explicativa, checklist DOM, formulario único, dictamen previo) y devuelve `runId`, `sources` y `disclosure`. |
+| GET | `/api/observability` | `from`, `to`, `category`, `version`, `review`, `limit`, `includeRuns` | Métricas agregadas + ejecuciones + hallazgos para el dashboard (RF-14/15/16). |
+| GET | `/api/observability/runs/[runId]` | — | Detalle de una ejecución y su traza de pasos (RF-02/15). |
 | GET | `/api/knowledge` | `q`, `source`, `category` | Explora el corpus RAG o prueba recuperación. |
 | POST | `/api/knowledge` | `title`, `content`, `source`, `article`, `category`, `keywords`, `url` | Añade un documento al corpus (invalida el índice RAG). |
 | POST | `/api/memory` | `content` (string, requerido) · `kind` (opcional: episodic/case/preference/summary/feedback) · `sessionId` · `metadata` | Guarda un hecho en memoria a largo plazo. |
@@ -274,6 +383,27 @@ Algunos parámetros internos son ajustables según el flujo de un turno:
 | | `remember(content, kind, sessionId, metadata)` | `string`, `MemoryKind`, `string \| null` | — | Guarda un hecho en memoria a largo plazo. |
 | `Planner` | `classifyIntent(query)` | `string` | — | Clasifica la intención (general / rag / web / document / clarify / multi). |
 | | `planAgentTurn(input)` | `object` | — | Genera un `Plan` con pasos ordenados. |
+
+## Mapeo a indicadores de logro
+
+| Indicador | Evidencia en el repositorio |
+|---|---|
+| IE1 — Evaluación del agente | `datasets/regresion-v1.json`, `reports/evaluation-v1.1.0-*.md`, `reports/analysis-v1.1.0-*.md` |
+| IE2 — Arquitectura y orquestación | `docs/architecture.md`, `src/lib/agent/` |
+| IE3 — Análisis de logs | `reports/analysis-*.md`, `src/lib/metrics/`, `src/lib/analysis/` |
+| IE4 — Dashboard | `/dashboard`, `src/components/dashboard/` |
+| IE6 — Mejora continua | `docs/mejoras.md` (baseline vs corregida), `reports/` |
+| IE7 — Reproducibilidad | `README.md`, `npm test`, `npm run eval`, `logs/` |
+| IE8 — Seguridad y privacidad | `docs/privacidad-retencion.md`, `tests/mask.test.ts`, `.env.example` |
+
+## Calidad y pruebas
+
+```bash
+npm test          # Jest en modo serie: 8 suites
+npm run lint      # ESLint
+npx tsc --noEmit  # Verificación de tipos
+```
+
 
 ## Referencias normativas
 

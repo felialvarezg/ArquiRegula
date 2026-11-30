@@ -18,6 +18,18 @@
 import type { MemoryEntry, MemoryKind } from "./types";
 import { db } from "@/lib/db";
 
+/**
+ * Una entrada de memoria es un hecho breve, no un documento: se recorta para
+ * evitar que la recuperación inyecte textos enormes en el prompt y para que
+ * un fallo en cascada no haga crecer la tabla sin límite.
+ */
+export const MAX_MEMORY_CONTENT_CHARS = 4000;
+const MAX_EXTRACTED_FACT_CHARS = 500;
+
+function capContent(content: string, max = MAX_MEMORY_CONTENT_CHARS): string {
+  return content.length <= max ? content : `${content.slice(0, max)}…`;
+}
+
 // ---------------------------------------------------------------------------
 // Punto de inyección de dependencia (para testing sin Prisma real)
 // ---------------------------------------------------------------------------
@@ -60,7 +72,7 @@ class PrismaMemoryStore implements MemoryStore {
       id: e.id,
       sessionId: e.sessionId,
       kind: e.kind as MemoryKind,
-      content: e.content,
+      content: capContent(e.content),
       metadata: e.metadata ? (JSON.parse(e.metadata) as Record<string, unknown>) : {},
       createdAt: e.createdAt.toISOString(),
     }));
@@ -76,7 +88,7 @@ class PrismaMemoryStore implements MemoryStore {
       data: {
         sessionId: data.sessionId ?? undefined,
         kind: data.kind,
-        content: data.content,
+        content: capContent(data.content),
         metadata: data.metadata ? JSON.stringify(data.metadata) : null,
       },
     });
@@ -235,19 +247,22 @@ export class MemoryManager {
     // (dato: valor) como hechos de caso. El LLM puede sustituir esta heurística
     // cuando se cuente con un modelo de excelente continuación.
     const facts: MemoryEntry[] = [];
+    // Se analiza solo un fragmento acotado: una respuesta larga no debe generar
+    // un "hecho" gigante que luego se recupere y realimente el prompt.
+    const safeContent = content.slice(0, 2000);
     const patterns = [
-      { re: /comuna[^:]*[:：]([^\n,;]+)/i, kind: "case" as const, label: "comuna" },
-      { re: /dirección[^:]*[:：]([^\n,;]+)/i, kind: "case" as const, label: "dirección" },
-      { re: /superficie[^:]*[:：]([^\n,;]+)/i, kind: "case" as const, label: "superficie" },
-      { re: /tipo de obra[^:]*[:：]([^\n,;]+)/i, kind: "case" as const, label: "tipo obra" },
-      { re: /propietario[^:]*[:：]([^\n,;]+)/i, kind: "case" as const, label: "propietario" },
-      { re: /fecha de construcción[:：]([^\n,;]+)/i, kind: "case" as const, label: "fecha construcción" },
+      { re: /comuna[^:]*[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "comuna" },
+      { re: /dirección[^:]*[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "dirección" },
+      { re: /superficie[^:]*[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "superficie" },
+      { re: /tipo de obra[^:]*[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "tipo obra" },
+      { re: /propietario[^:]*[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "propietario" },
+      { re: /fecha de construcción[:：]([^\n,;]{1,400})/i, kind: "case" as const, label: "fecha construcción" },
     ];
 
     for (const p of patterns) {
-      const m = content.match(p.re);
+      const m = safeContent.match(p.re);
       if (m?.[1]?.trim()) {
-        const fact = `${p.label}: ${m[1].trim()}`;
+        const fact = `${p.label}: ${m[1].trim().slice(0, MAX_EXTRACTED_FACT_CHARS)}`;
         const entry = await this.store.create({
           sessionId,
           kind: "case",

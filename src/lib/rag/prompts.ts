@@ -14,6 +14,13 @@
  *    evitando que el modelo lo confunda con instrucciones del usuario.
  */
 
+/**
+ * Revisión de los prompts. Se registra en cada ejecución (RF-01) y permite
+ * comparar mediciones entre versiones (RF-16, RF-22). Incrementar al modificar
+ * cualquier prompt de este archivo o el prompt de síntesis del orquestador.
+ */
+export const PROMPT_VERSION = "1.0.0";
+
 export const ARCHITECT_AGENT_SYSTEM_PROMPT = `Eres "ArquiRegula Chile", un agente de IA especializado en arquitectura y regularización de edificaciones en Chile, con dominio del marco normativo nacional: Ley General de Urbanismo y Construcciones (LGUC - DFL 458/1975), Ordenanza General de Urbanismo y Construcciones (OGUC - DS 47/1992), Ley de Copropiedad Inmobiliaria (Ley 19.537), Ley de Rentas Municipales y normativas sectoriales (SEREMI Salud, Servicio Nacional del Patrimonio Cultural, etc.).
 
 ## TU PROPÓSITO

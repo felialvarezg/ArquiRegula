@@ -12,7 +12,14 @@
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
     "seed": "tsx prisma/seed.ts",
-    "demo": "tsx scripts/demo-agent.ts"
+    "demo": "tsx scripts/demo-agent.ts",
+    "test": "jest --runInBand",
+    "test:watch": "jest --runInBand --watch",
+    "eval": "node --no-warnings --experimental-transform-types --import ./scripts/register-loader.mjs scripts/evaluate.ts",
+    "eval:baseline": "node --no-warnings --experimental-transform-types --import ./scripts/register-loader.mjs scripts/evaluate.ts --version v1.0.0-baseline --no-guardrails --provider mock --reps 5",
+    "eval:fixed": "node --no-warnings --experimental-transform-types --import ./scripts/register-loader.mjs scripts/evaluate.ts --version v1.1.0 --provider mock --reps 5",
+    "analyze": "node --no-warnings --experimental-transform-types --import ./scripts/register-loader.mjs scripts/analyze.ts",
+    "logs:prune": "node --no-warnings --experimental-transform-types --import ./scripts/register-loader.mjs scripts/prune-logs.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

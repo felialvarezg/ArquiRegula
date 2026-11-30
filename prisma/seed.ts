@@ -11,6 +11,7 @@
  *
  * Ejecutar con: bun run db:seed
  */
+import "../scripts/load-env";
 import { db } from "../src/lib/db";
 import type { MemoryKind } from "../src/lib/agent/types";
 

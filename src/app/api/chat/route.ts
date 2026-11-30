@@ -1,39 +1,38 @@
 /**
- /** API: chat con el Agente de Arquitectura.
-  *  POST /api/chat
-  *
-  * Body: { sessionId?, message, flowId?, type? }
-  *
-  * Flujo:
-  *  1. Crea o reutiliza sesión.
-  *  2. Persiste el mensaje del usuario.
-  *  3. Si `flowId` está presente y es un flujo registrado, ejecuta ese flujo.
-  *     Si `type` es un tipo de documento (ej. `dictamen_previo`), genera un
-  *     flujo documental temporal.
-  *  4. Persiste la respuesta del agente con trazabilidad (fuentes, herramientas).
-  *  5. Devuelve respuesta + fuentes + herramientas usadas + flujoId (si aplica).
-  */
- import { NextRequest, NextResponse } from "next/server";
- import { db } from "@/lib/db";
- import {
-   runAgentTurn,
-   FLOW_REGISTRY,
-   DOCUMENT_TYPES,
-   type FlowId,
-   type FlowContext,
-   type FlowDecision,
-   type PlanStep,
-   type ToolName,
-   type Plan,
-   planFlow,
-   } from "@/lib/agent/architecture-agent";
- import type { Flow } from "@/lib/agent/types";
- import { executeTool, getTool } from "@/lib/agent/tool";
+ * API: chat con el Agente de Arquitectura.
+ *  POST /api/chat
+ *
+ * Body: { sessionId?, message, flowId?, type?, caseData? }
+ *
+ * Flujo:
+ *  1. Valida el flujo solicitado (si aplica).
+ *  2. Ejecuta el turno dentro del pipeline instrumentado: guardrails de
+ *     entrada, plan + herramientas + memoria, guardrails de salida, confianza
+ *     y marcado para revisión humana (RF-01, RF-02, RF-18, RF-20).
+ *  3. Crea o reutiliza la sesión y persiste el mensaje y la respuesta con
+ *     trazabilidad (fuentes, herramientas, run_id).
+ *  4. Devuelve respuesta + fuentes + herramientas + estado de revisión.
+ */
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import {
+  runAgentTurn,
+  FLOW_REGISTRY,
+  DOCUMENT_TYPES,
+  type FlowId,
+  type FlowContext,
+  type PlanStep,
+  type ToolName,
+  type Plan,
+  planFlow,
+} from "@/lib/agent/architecture-agent";
+import type { AgentTurnResult, Flow } from "@/lib/agent/types";
+import { executeTool, getTool } from "@/lib/agent/tool";
 import { synthesizeAgentResponse } from "@/lib/agent/orchestrator";
- import { classifyIntent as classifyIntentFn } from "@/lib/agent/planner";
- import { getActiveProvider } from "@/lib/llm";
-import { z } from "zod";
+import { classifyIntent as classifyIntentFn } from "@/lib/agent/planner";
+import { getActiveProvider } from "@/lib/llm";
 import { ChatBodySchema } from "@/lib/validation/schemas";
+import { runInstrumentedTurn } from "@/lib/observability/instrumented";
 
 export const runtime = "nodejs";
 
@@ -57,114 +56,148 @@ export async function POST(req: NextRequest) {
       flow = FLOW_REGISTRY.get(flowId as FlowId);
       if (!flow) {
         return NextResponse.json(
-          { error: `Flujo no válido: ${flowId}. Usa uno de: ${FLOW_REGISTRY.list().map(f => f.id).join(", ")}` },
+          {
+            error: `Flujo no válido: ${flowId}. Usa uno de: ${FLOW_REGISTRY.list()
+              .map((f) => f.id)
+              .join(", ")}`,
+          },
           { status: 400 },
         );
       }
     }
 
-    // 2. Crea o reutiliza sesión
-    let session = sessionId
-      ? await db.chatSession.findUnique({ where: { id: sessionId } })
-      : null;
-    if (!session) {
-      session = await db.chatSession.create({
+    // 2. Estado de la conversación (se crea dentro de `execute` para que un
+    //    intento bloqueado por guardrails no abra una sesión nueva).
+    let activeSessionId: string | null = sessionId ?? null;
+    let sessionTitle: string | null = null;
+    let executedFlowId: FlowId | null = null;
+
+    const result = await runInstrumentedTurn({
+      input: userMessage,
+      entryPoint: "chat_api",
+      params: {
+        temperature: Number(process.env.LLM_TEMPERATURE ?? 0.3),
+        flowId: flowId ?? null,
+        documentType: type ?? null,
+      },
+      execute: async (): Promise<AgentTurnResult> => {
+        // Crea o reutiliza sesión
+        let session = activeSessionId
+          ? await db.chatSession.findUnique({ where: { id: activeSessionId } })
+          : null;
+        if (!session) {
+          session = await db.chatSession.create({ data: { title: userMessage.slice(0, 60) } });
+        }
+        activeSessionId = session.id;
+        sessionTitle = session.title;
+
+        // Persiste mensaje del usuario
+        await db.chatMessage.create({
+          data: { sessionId: session.id, role: "user", content: userMessage },
+        });
+
+        // Recupera historial (excluyendo el mensaje recién insertado)
+        const history = await db.chatMessage.findMany({
+          where: { sessionId: session.id },
+          orderBy: { createdAt: "asc" },
+        });
+        const historyForAgent = history.slice(0, -1) as Array<{
+          role: "user" | "assistant";
+          content: string;
+        }>;
+
+        // Decide cómo ejecutar el agente
+        if (flow) {
+          const ctx: FlowContext = {
+            sessionId: session.id,
+            query: userMessage,
+            caseData: { ...caseData },
+            memory: new (await import("@/lib/agent/memory")).MemoryManager(),
+          };
+          if (typeof type === "string" && DOCUMENT_TYPES[type as keyof typeof DOCUMENT_TYPES]) {
+            ctx.caseData = { ...caseData, docType: type };
+          }
+          const flowPlan = flow.steps.length ? planFlow(flow, ctx) : null;
+          if (flowPlan) {
+            executedFlowId = flow.id;
+            return executeFlowPlan(flowPlan, flow.id, userMessage, session.id, historyForAgent);
+          }
+        }
+
+        return runAgentTurn(userMessage, session.id, historyForAgent);
+      },
+    });
+
+    // 3. Persiste la respuesta final (incluida la respuesta segura de un bloqueo)
+    if (activeSessionId) {
+      await db.chatMessage.create({
         data: {
-          title: userMessage.slice(0, 60),
+          sessionId: activeSessionId,
+          role: "assistant",
+          content: result.response,
+          sources: JSON.stringify({
+            rag: result.sources,
+            web: result.webSources,
+            flowId: executedFlowId,
+            runId: result.runId,
+          }),
+          toolsUsed: JSON.stringify(result.toolsUsed),
+        },
+      });
+
+      await db.chatSession.update({
+        where: { id: activeSessionId },
+        data: {
+          updatedAt: new Date(),
+          title:
+            sessionTitle && sessionTitle !== "Nueva consulta"
+              ? sessionTitle
+              : userMessage.slice(0, 60),
         },
       });
     }
 
-    // 3. Persiste mensaje del usuario
-    await db.chatMessage.create({
-      data: { sessionId: session.id, role: "user", content: userMessage },
-    });
-
-    // Recupera historial (excluyendo el mensaje recién insertado para pasarlo limpio al agente)
-    const history = await db.chatMessage.findMany({
-      where: { sessionId: session.id },
-      orderBy: { createdAt: "asc" },
-    });
-    // El último es el mensaje del usuario; lo pasamos aparte en runAgentTurn
-    const historyForAgent = history.slice(0, -1);
-
-    // 4. Decide cómo ejecutar el agente
-    const runSessionId = session.id;
-    let result: Awaited<ReturnType<typeof runAgentTurn>>;
-    let executedFlowId: FlowId | null = null;
-
-    if (flow) {
-      // Flujo explícito: ejecutar planFlow
-      const ctx: FlowContext = {
-        sessionId: runSessionId,
-        query: userMessage,
-        caseData: { ...caseData },
-        memory: new (await import("@/lib/agent/memory")).MemoryManager(),
-      };
-      if (typeof type === "string" && DOCUMENT_TYPES[type as keyof typeof DOCUMENT_TYPES]) {
-        ctx.caseData = { ...caseData, docType: type };
-      }
-      const flowPlan = flow.steps.length ? planFlow(flow, ctx) : null;
-      if (flowPlan) {
-        // Usar runAgentTurn con un plan del flujo (solución temporal)
-        // El orquestador futuro podrá ejecutar flowDecision directamente
-        const planResult = await executeFlowPlan(
-          flowPlan,
-          flow.id,
-          userMessage,
-          runSessionId,
-          historyForAgent as Array<{ role: "user" | "assistant"; content: string }>,
-        );
-        result = planResult;
-        executedFlowId = flow.id;
-      } else {
-        result = await runAgentTurn(userMessage, runSessionId, historyForAgent as Array<{ role: "user" | "assistant"; content: string }>);
-      }
-    } else {
-      // Turno normal (RAG + LLM + web)
-      result = await runAgentTurn(
-        userMessage,
-        runSessionId,
-        historyForAgent as Array<{ role: "user" | "assistant"; content: string }>,
-      );
-    }
-
-    // 5. Persiste respuesta del agente con trazabilidad
-    await db.chatMessage.create({
-      data: {
-        sessionId: session.id,
-        role: "assistant",
-        content: result.response,
-        sources: JSON.stringify({
-          rag: result.sources,
-          web: result.webSources,
-          flowId: executedFlowId,
-        }),
-        toolsUsed: JSON.stringify(result.toolsUsed),
-      },
-    });
-
-    // Actualiza timestamp y título si era la primera consulta
-    await db.chatSession.update({
-      where: { id: session.id },
-      data: {
-        updatedAt: new Date(),
-        title:
-          session.title === "Nueva consulta"
-            ? userMessage.slice(0, 60)
-            : session.title,
-      },
-    });
-
-    // 6. Devuelve resultado (con flujo informado)
-    return NextResponse.json({
-      sessionId: session.id,
+    const payload = {
+      sessionId: activeSessionId,
       response: result.response,
       sources: result.sources,
       webSources: result.webSources,
       toolsUsed: result.toolsUsed,
       flowId: executedFlowId ?? null,
-    });
+      runId: result.runId,
+      status: result.status,
+      blocked: result.blocked,
+      flaggedForReview: result.flaggedForReview,
+      confidence: result.confidence,
+      reviewReasons: result.reviewReasons,
+      disclosure: result.disclosure,
+    };
+
+    // 4. Entrada rechazada por guardrails: no llegó al LLM (RF-18).
+    if (!result.guardrails.input.ok) {
+      return NextResponse.json(
+        {
+          ...payload,
+          error: result.guardrails.input.message,
+          guardrail: result.guardrails.input,
+        },
+        { status: 400 },
+      );
+    }
+
+    // 5. Fallo interno ya registrado y clasificado (RF-03).
+    if (result.status === "error") {
+      return NextResponse.json(
+        {
+          ...payload,
+          error: "El agente no pudo procesar la consulta",
+          detail: result.error?.message ?? "Error desconocido",
+        },
+        { status: 500 },
+      );
+    }
+
+    return NextResponse.json(payload);
   } catch (err) {
     console.error("[api/chat POST]", err);
     const message = err instanceof Error ? err.message : "Error desconocido";
@@ -181,12 +214,12 @@ async function executeFlowPlan(
   query: string,
   sessionId: string | null,
   historyForAgent: Array<{ role: "user" | "assistant"; content: string }>,
-): Promise<Awaited<ReturnType<typeof runAgentTurn>>> {
+): Promise<AgentTurnResult> {
   // Ejecuta correctamente los pasos del flujo, aplicando los mismos
   // mapeos de argumentos que el orquestador de turnos normal.
   const planSteps: Array<{ id: string; result?: string; error?: string }> = [];
-  const sources = new Map<string, Awaited<ReturnType<typeof runAgentTurn>>["sources"][number]>();
-  const webSources = new Map<string, Awaited<ReturnType<typeof runAgentTurn>>["webSources"][number]>();
+  const sources = new Map<string, AgentTurnResult["sources"][number]>();
+  const webSources = new Map<string, AgentTurnResult["webSources"][number]>();
   const toolsUsed = new Set<string>();
 
   for (const step of plan.steps) {
@@ -196,7 +229,10 @@ async function executeFlowPlan(
     }
     if (step.tool === "ask_clarify") {
       step.status = "success";
-      planSteps.push({ id: step.id, result: "¿Podrías compartir los antecedentes que faltan para revisar el caso?" });
+      planSteps.push({
+        id: step.id,
+        result: "¿Podrías compartir los antecedentes que faltan para revisar el caso?",
+      });
       break;
     }
 
@@ -241,7 +277,11 @@ async function executeFlowPlan(
               score: typeof entry.score === "number" ? entry.score : 0,
             });
           }
-          if (typeof entry.url === "string" && typeof entry.title === "string" && typeof entry.hostName === "string") {
+          if (
+            typeof entry.url === "string" &&
+            typeof entry.title === "string" &&
+            typeof entry.hostName === "string"
+          ) {
             webSources.set(entry.url, {
               title: entry.title,
               url: entry.url,
@@ -255,7 +295,10 @@ async function executeFlowPlan(
     planSteps.push({
       id: step.id,
       result: toolResult.content,
-      error: toolResult.kind === "text" && toolResult.content.includes("Error") ? toolResult.content : undefined,
+      error:
+        toolResult.kind === "text" && toolResult.content.includes("Error")
+          ? toolResult.content
+          : undefined,
     });
 
     if (toolResult.kind === "text" && toolResult.content.includes("Error")) {
@@ -265,7 +308,6 @@ async function executeFlowPlan(
       step.status = "success";
       step.result = toolResult.content;
     }
-
   }
 
   const finalResponse = await synthesizeAgentResponse(plan, planSteps, query, historyForAgent);

@@ -236,7 +236,7 @@ export default function Page() {
         body: JSON.stringify({ message: text, sessionId, flowId: flowId || undefined, caseData }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "No se pudo procesar la consulta");
+      if (!res.ok) throw new Error(data.response || data.error || "No se pudo procesar la consulta");
       setSessionId(data.sessionId || sessionId);
       setMessages((prev) => [...prev, { role: "assistant", content: data.response, sources: data.sources, webSources: data.webSources, toolsUsed: data.toolsUsed, flowId: data.flowId }]);
       fetchSessions();

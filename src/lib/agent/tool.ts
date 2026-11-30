@@ -24,6 +24,8 @@ import type { DocumentType } from "@/lib/rag/prompts";
 import { DOCUMENT_TYPES, DOCUMENT_GENERATION_PROMPT, buildRagContextBlock } from "@/lib/rag/prompts";
 import { db } from "@/lib/db";
 import { generateRegularizationDocument } from "@/lib/agent/document";
+import { trace } from "@/lib/observability/telemetry";
+import { isToolErrorMessage, ToolFailureError } from "@/lib/observability/errors";
 
 /** Respuesta estandarizada de una herramienta `query_knowledge`. */
 export interface KnowledgeResult {
@@ -148,7 +150,7 @@ export async function toolRecall(
     orderBy: { createdAt: "desc" },
     take: 12,
   });
-  return entries.map((e) => ({ content: e.content, kind: e.kind }));
+  return entries.map((e) => ({ content: e.content.slice(0, 800), kind: e.kind }));
 }
 
 /**
@@ -428,6 +430,24 @@ export async function executeTool(
   if (!tool) {
     return { content: `Herramienta desconocida: ${name}` };
   }
-  // El tipo de `args` varía por herramienta; se asigna con un cast seguro.
-  return tool.execute(args as never);
+  return trace(
+    `tool:${name}`,
+    "tool",
+    { tool: name, argKeys: Object.keys(args).slice(0, 12) },
+    async (span) => {
+      // El tipo de `args` varía por herramienta; se asigna con un cast seguro.
+      const result = await tool.execute(args as never);
+      span.set({
+        kind: result.kind ?? "text",
+        contentLength: result.content.length,
+        dataCount: Array.isArray(result.data) ? result.data.length : null,
+      });
+      if (isToolErrorMessage(result.content)) {
+        // La herramienta reportó un fallo como texto: queda trazado como error
+        // sin romper el flujo de adaptación/fallback del orquestador (RF-03).
+        span.fail(new ToolFailureError(result.content));
+      }
+      return result;
+    },
+  );
 }
